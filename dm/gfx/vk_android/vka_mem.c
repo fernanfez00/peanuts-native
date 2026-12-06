@@ -534,7 +534,9 @@ static void mali_inval_boundary_atoms(VkDeviceMemory mem, VkDeviceSize off, VkDe
 }
 static int place(uintptr_t lo, uintptr_t hi, VkDeviceSize *grow) {
     VkDeviceSize n = hi - lo; seg_t s = {lo, hi, .refs = 1}; VkResult r; uint64_t p0 = mono_ns(), p1, p2, p3, p4, p5;
-    // Mali shadow buffer (V.mali_staging): the driver has neither placed maps nor an exportable memory fd, so the GPU reads a host-visible buffer holding a copy of the range,\n    // kept current by vka_mali_sync_*. The guest range itself is never remapped or protected: the loader and the HLE see their memory as before\n    if (V.mali_staging) {
+    // Mali shadow buffer (V.mali_staging): the driver has neither placed maps nor an exportable memory fd, so the GPU reads a host-visible buffer holding a copy of the range,
+    // kept current by vka_mali_sync_*. The guest range itself is never remapped or protected: the loader and the HLE see their memory as before
+    if (V.mali_staging) {
         if (!(s.buf = seg_buffer(n))) { VRED("pool memory %#lx+%#llx: Mali shadow buffer: vkCreateBuffer failed", (unsigned long)lo, (unsigned long long)n); return 0; }
         VkMemoryRequirements mr; vk.vkGetBufferMemoryRequirements(V.dev, s.buf, &mr);
         int want_cached = VKA_ENV("DM_VK_MALI_HOST_CACHED", 0) != 0;
