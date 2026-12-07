@@ -460,6 +460,33 @@ void vka_rp_note_ts(void) { if (R.on && R.df) g_zs.nts++; if (g_zlog_pass && zlo
 // Game barriers (OP_BARRIER) that came with a pass open: taken inside it (DM_VK_BAR_KEEP), ended it at once, ended it later at a draw that needed it (bar_hazard)
 static uint64_t g_bar_in, g_bar_kept, g_bar_late;
 int vka_rp_on(void) { return R.on; }
+// PEANUTS begin: Mali8 boosts (Game settings > Mali8 boosts, DM_VK_MALI8=1; each part alone: DM_VK_MALI_TURBO, DM_VK_MALI_LATE_DEPTH, =0 off, unset follows DM_VK_MALI8; ARM driver only; live)
+// Mali tile turbo: the barrier that ends a pass waits for everything (ALL_COMMANDS) and blocks everything after it, so the next pass's vertex shading and tiling (which a
+// Mali GPU can run while the last pass's fragment work still shades its tiles) starts only when that pass is done. When the pass wrote no memory with shaders (R.swrite) its
+// end barrier now blocks only the stages that can read what an attachment pass wrote (fragment, attachment output, compute, transfer), and the vertex stages are left out. What a
+// vertex shader of a later draw reads from an image (a texture, a storage image, a buffer texture, or anything the walk could not tell) is the one thing that would then be
+// unordered: such a draw makes the order itself first (g_m8_owed, m8_vtx_reads): the open pass ends with a full barrier, or a full barrier is recorded before the pass it opens
+static int g_m8_owed;                    // a pass ended with the narrowed barrier and no full barrier (vka_barrier / a full pass end) has been recorded since
+static int g_m8_full_next;               // the next vka_rp_end records the full barrier (a vertex-stage read is about to need the order)
+static uint64_t g_m8_scoped, g_m8_full, g_m8_vflush;
+uint64_t vka_m8_late_reads, vka_m8_late_copies;
+static int m8_part(const char *key) {
+    if (V.driver_id != VK_DRIVER_ID_ARM_PROPRIETARY) return 0;
+    int v = (int)VKA_ENVF(key, -1);
+    return v < 0 ? VKA_ENV("DM_VK_MALI8", 0) > 0 : v > 0;
+}
+int vka_m8_turbo(void) { return m8_part("DM_VK_MALI_TURBO"); }
+int vka_m8_late_depth(void) { return m8_part("DM_VK_MALI_LATE_DEPTH"); }
+int vka_rp_depth_tex(const void *tex) { return R.on && R.has_rt && tex && (const void *)R.rt.depth == tex; }
+void vka_m8_barrier_full(void) { g_m8_owed = 0; }
+void vka_m8_stats(char *b, size_t n, double frames) {
+    static uint64_t s0, f0, v0, r0, c0;
+    if (frames <= 0 || (g_m8_scoped == s0 && g_m8_full == f0 && g_m8_vflush == v0 && vka_m8_late_reads == r0 && vka_m8_late_copies == c0)) { if (n) b[0] = 0; s0 = g_m8_scoped; f0 = g_m8_full; v0 = g_m8_vflush; r0 = vka_m8_late_reads; c0 = vka_m8_late_copies; return; }
+    snprintf(b, n, "Mali8 boosts per frame: %.1f pass ends with the turbo barrier, %.1f with the full one, %.1f made full by a vertex-stage read (DM_VK_MALI_TURBO); %.1f depth copies deferred to the pass end, %.1f made there (DM_VK_MALI_LATE_DEPTH)",
+             (g_m8_scoped - s0) / frames, (g_m8_full - f0) / frames, (g_m8_vflush - v0) / frames, (vka_m8_late_reads - r0) / frames, (vka_m8_late_copies - c0) / frames);
+    s0 = g_m8_scoped; f0 = g_m8_full; v0 = g_m8_vflush; r0 = vka_m8_late_reads; c0 = vka_m8_late_copies;
+}
+// PEANUTS end
 void vka_rp_end(void) {
     if (PC.n) pc_flush();
     if (!R.on) return;
@@ -472,7 +499,18 @@ void vka_rp_end(void) {
     VkAccessFlags acc = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
     if (R.df || R.sf) { src |= VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT; acc |= VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT; }
     if (R.swrite) { src |= VK_PIPELINE_STAGE_ALL_GRAPHICS_BIT; acc |= VK_ACCESS_SHADER_WRITE_BIT; }
-    vka_barrier_stages(g_cb, src, acc, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT);
+    // PEANUTS begin: Mali tile turbo (above): no shader writes in the pass and no vertex-stage read waiting for the order: the vertex stages are not blocked
+    if (!R.swrite && !g_m8_full_next && vka_m8_turbo()) {
+        vka_barrier_stages(g_cb, src, acc,
+                           VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT |
+                           VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT,
+                           VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT);
+        if (vka_bar_scoped()) { g_m8_owed = 1; g_m8_scoped++; } else g_m8_owed = 0;   // (DM_VK_BAR_SCOPED=0 records the full barrier itself)
+    } else {
+        vka_barrier_stages(g_cb, src, acc, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT);
+        if (g_m8_full_next) vka_barrier(g_cb);   // a true ALL_COMMANDS barrier: this pass's attachment stages alone would not order an earlier pass's depth writes (it clears g_m8_owed)
+        if (g_m8_full_next || vka_m8_turbo()) g_m8_full++;
+    }
     // PEANUTS end
     vka_xp_ts(g_cb, 1);
     bcrt_flush();        // block-compressed targets drawn through shadows: their blocks back (bcrt_attach)
@@ -485,6 +523,7 @@ void vka_rp_end(void) {
     ub_flush();          // inline uniform updates deferred during the pass: copied into placed guest RAM
     vka_tf_flush(g_cb);  // PEANUTS: what the pass's draws captured by transform feedback: copied into the game's buffers (vka_tf.c)
     R.on = 0; R.dloop = 0; vka_tex_feedback(NULL, NULL, 0);   // PEANUTS: R.dloop
+    vka_late_flush();   // PEANUTS: Mali8 boosts: the depth copies the pass's draws were promised (vka_exec.c late_depth_queue), made now it is over
     if (vka_nan_on()) vka_nan_pass(g_cb, R.cim, R.clv, R.cl0, R.nci);
 }
 static void rt_peek(const char *what, int i, const tex_t *t, const vka_img *im, uint32_t lv, uint32_t l0, uint32_t nl);   // DM_VK_TEX_PEEK
@@ -1842,7 +1881,20 @@ static int stage_writes(const vka_dstate *d, int st, const vka_shader *sh, const
                     VRED("shader %016llx binding %u: buffer texture ID %d bound as a storage image: its stores go into its image of rows, not into the texture's memory (a read of that memory, or through a texel buffer, does not see them)", (unsigned long long)sh->key, r[i].binding, tid); }
                 if (tid && !storage && tbuf_gw && vka_tex_id_is_buffer(tid) && tbuf_img_gpu(tid, r[i].dim) && vktb_memo_bind_gpu(&g_tig, tid, r[i].dim) && (v = vka_tbuf_image_view(tid, r[i].dim, &fmt))) tid = 0;   // PEANUTS: sampler chosen by the view format
                 // PEANUTS end
-                // PEANUTS begin: cross-format compute storage image alias copy (#982): the dispatch's copy when one was made for this binding, ahead of the
+                // PEANUTS begin: Mali tile turbo (see "Mali8 boosts" above)
+// A draw whose non-fragment stages read an image (or whose resources the walk could not list): what the narrowed pass-end barrier did not order for the vertex stages
+static int m8_vtx_reads(vka_shader *const sh[VKA_NSTAGE], const vka_dstate *d) {
+    (void)d;
+    for (int st = 0; st < VKA_NSTAGE; st++) {
+        if (st == 1 || st == 5 || !sh[st]) continue;   // (fragment and compute stages were left in the narrowed barrier)
+        if (g_wk.n[st] < 0 || (g_wk.pool[st] & VKA_POOL_READS)) return 1;
+        const vka_res *r = g_wk.r[st];
+        for (int i = 0; i < g_wk.n[st]; i++) if ((r[i].what == VKA_R_TEX || r[i].what == VKA_R_IMG || r[i].what == VKA_R_TBUF) && r[i].tid) return 1;
+    }
+    return 0;
+}
+// PEANUTS end
+// PEANUTS begin: cross-format compute storage image alias copy (#982): the dispatch's copy when one was made for this binding, ahead of the
                 // declared-format view (#1094), which would read the aliased original
                 else if (tid && storage && st == 5 && g_csa_n && csa_find(r[i].binding, r[i].elem, &v, &fmt)) tid = 0;
                 // PEANUTS end
@@ -3150,6 +3202,8 @@ static void draw_body(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_sci
     if (images_pending) { vka_rp_end(); make_images(d, sh, 0); }
     // PEANUTS end
     if (vka_rs_on()) rs_fetch_fix(sh, d);   // PEANUTS: DM_RES_SCALE: a shader that fetches by pixel sees its 2D textures at one scale
+    // PEANUTS: Mali tile turbo: this draw's vertex stages read an image, and a pass ended without ordering them (m8_vtx_reads): the full order first
+    if (g_m8_owed && m8_vtx_reads(sh, d)) { g_m8_vflush++; if (R.on) { g_m8_full_next = 1; vka_rp_end(); g_m8_full_next = 0; } else vka_barrier(g_cb); g_m8_owed = 0; }
     if (R.on && R.bar_pending && bar_hazard(sh, d)) { g_bar_late++; vka_rp_end(); }   // the game barrier taken inside the pass is needed here: the pass ends (its full barrier) first
     if (R.on && UB.q.n && ub_hazard(d, sh, mesh, dw, di, mdi_n, mdi_st)) vka_rp_end();   // PEANUTS: bounded draw ranges
     // PEANUTS(upstream-candidate) begin: reuse the attachment comparison and depth scan if the pass stays open

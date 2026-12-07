@@ -672,6 +672,15 @@ void vka_rp_zstats(char *b, size_t n);   // DM_VK_PARTLOG: the depth state of th
 void vka_rp_note_ts(void);                 // a timestamp recorded (inside the open pass or not: counted when one is open)
 int vka_rp_game_barrier(uint32_t bits);                // a game barrier (OP_BARRIER): 1 = taken inside the open pass (DM_VK_BAR_KEEP), 0 = the caller ends the pass and records a full barrier
 void vka_rp_bar_stats(char *b, size_t n, double frames);
+// PEANUTS begin: Mali8 boosts (DM_VK_MALI8; vka_draw.c "Mali8 boosts"): Mali tile turbo (DM_VK_MALI_TURBO) and the deferred depth copy (DM_VK_MALI_LATE_DEPTH), ARM driver only
+int vka_m8_turbo(void);                    // the pass-end barrier leaves the vertex stages out (the next pass's vertex work may overlap this pass's fragment work)
+int vka_m8_late_depth(void);               // a copy of the open pass's depth into a texture is made at the pass end instead of splitting the pass
+int vka_rp_depth_tex(const void *tex);     // a pass is open and tex is its depth target (the p_set_rt's depth texture)
+void vka_late_flush(void);                 // vka_exec.c: the depth copies queued during the pass that just ended (called from vka_rp_end, with no pass open)
+void vka_m8_barrier_full(void);            // a full ALL_COMMANDS barrier was recorded: what the narrowed pass-end barriers left out is ordered too
+void vka_m8_stats(char *b, size_t n, double frames);
+extern uint64_t vka_m8_late_reads, vka_m8_late_copies;
+// PEANUTS end
 void vka_rp_prep_clear(const p_set_rt *rt, int has_rt); // before a clear of these targets: a pass or pending clears of other targets end
 // A clear of a bound target: everything the clear outside a pass needs (vka_clear_outside, vka_exec.c), and the value for the attachment inside one
 typedef struct { int ci; vka_img *im; VkFormat fmt; VkImageAspectFlags asp; uint32_t lv, l0, nl; VkRect2D rc; int whole; VkClearValue out, in; } vka_pclear;
