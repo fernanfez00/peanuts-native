@@ -1225,10 +1225,15 @@ static int can_place(uint64_t size) { return size && vka_ok() && placed_on() && 
 // A shadow segment is a copy of its guest range in host-visible memory (place). The copy is current only as far as the replay made it so: the CPU writes guest RAM, the GPU
 // reads the copy. vka_mali_sync_to_gpu copies guest RAM into it; vka_mali_sync_ro does the same once per submission for a range (a vertex, index or storage buffer many
 // draws read); vka_mali_sync_from_gpu copies back what the GPU wrote, for the CPU to read. A range in an NVN virtual pool is followed to the physical pool behind it
-enum { MALI_SYNC_MAX = 16 << 20, MALI_SYNC_CACHE = 1024 };   // MALI_SYNC_MAX: bytes one call copies at most
-typedef struct { uint64_t lo, hi; uint32_t epoch; } mali_sync_ent;
-static mali_sync_ent g_mali_sync_cache[MALI_SYNC_CACHE];
+enum { MALI_SYNC_MAX = 16 << 20, MALI_RO_MAX = 512, MALI_RO_GAPS = 16 };   // MALI_SYNC_MAX: bytes one call copies at most
 static _Atomic uint32_t g_mali_sync_epoch = 1;
+// What the copies cost (vka_mali_sync_stats, logged by vka_draw.c): bytes and chunks copied either way, vka_mali_sync_ro calls and the bytes of them already copied in the submission
+static _Atomic uint64_t g_ms_bytes, g_ms_chunks, g_ms_ro_calls, g_ms_ro_bytes, g_ms_ro_skipped;
+void vka_mali_sync_stats(uint64_t out[5]) {
+    out[0] = atomic_load_explicit(&g_ms_bytes, memory_order_relaxed); out[1] = atomic_load_explicit(&g_ms_chunks, memory_order_relaxed);
+    out[2] = atomic_load_explicit(&g_ms_ro_calls, memory_order_relaxed); out[3] = atomic_load_explicit(&g_ms_ro_bytes, memory_order_relaxed);
+    out[4] = atomic_load_explicit(&g_ms_ro_skipped, memory_order_relaxed);
+}
 void vka_mali_sync_reset(void) { atomic_fetch_add_explicit(&g_mali_sync_epoch, 1, memory_order_relaxed); }
 void vka_mali_sync_invalidate_range(uint64_t addr, uint64_t size) {
     (void)addr; (void)size;
@@ -1236,6 +1241,7 @@ void vka_mali_sync_invalidate_range(uint64_t addr, uint64_t size) {
 }
 // One chunk, in a segment i that the caller holds g_rw (read) over
 static void mali_copy_chunk(const seg_t *sg, uint64_t cur, uint64_t chunk, int to_gpu) {
+    atomic_fetch_add_explicit(&g_ms_bytes, chunk, memory_order_relaxed); atomic_fetch_add_explicit(&g_ms_chunks, 1, memory_order_relaxed);
     VkDeviceSize off = (VkDeviceSize)(cur - sg->lo);
     uint8_t *shadow = (uint8_t *)sg->mali_mapped + off;
     if (to_gpu) {
@@ -1292,14 +1298,39 @@ static void mali_sync_dir(uint64_t addr, uint64_t size, int to_gpu) {
 }
 void vka_mali_sync_to_gpu(uint64_t addr, uint64_t size) { mali_sync_dir(addr, size, 1); }
 void vka_mali_sync_from_gpu(uint64_t addr, uint64_t size) { mali_sync_dir(addr, size, 0); }
+// The ranges vka_mali_sync_ro copied in this submission: sorted, disjoint intervals (the epoch they belong to, and a lock: the draw and its helpers may record on more than one thread).
+// A range is copied only where no interval covers it, and joins them: draws binding overlapping slices of one vertex pool copy each byte once a submission. The data under an interval
+// is taken not to change within the submission (as before: a range inside an earlier one was never copied again)
+typedef struct { uint64_t lo, hi; } mali_iv;
+static mali_iv g_ro[MALI_RO_MAX]; static int g_nro; static uint32_t g_ro_epoch; static pthread_mutex_t g_ro_mu = PTHREAD_MUTEX_INITIALIZER;
 void vka_mali_sync_ro(uint64_t addr, uint64_t size) {
     if (!V.mali_staging || !size) return;
     if (size > MALI_SYNC_MAX) size = MALI_SYNC_MAX;
+    uint64_t lo = addr, hi = addr + size, glo[MALI_RO_GAPS], ghi[MALI_RO_GAPS]; int ng = 0, overflow = 0;
+    pthread_mutex_lock(&g_ro_mu);
     uint32_t ep = atomic_load_explicit(&g_mali_sync_epoch, memory_order_relaxed);
-    mali_sync_ent *e = &g_mali_sync_cache[(addr >> 6) % MALI_SYNC_CACHE];
-    if (e->epoch == ep && e->lo <= addr && addr + size <= e->hi) return;   // already copied in this submission
-    mali_sync_dir(addr, size, 1);
-    e->lo = addr; e->hi = addr + size; e->epoch = ep;
+    if (g_ro_epoch != ep) { g_ro_epoch = ep; g_nro = 0; }
+    int i = 0; while (i < g_nro && g_ro[i].hi <= lo) i++;   // the first interval that ends after lo
+    uint64_t cur = lo; int k = i;
+    for (; k < g_nro && g_ro[k].lo < hi && cur < hi; k++) {
+        if (g_ro[k].lo > cur) { if (ng < MALI_RO_GAPS) { glo[ng] = cur; ghi[ng] = g_ro[k].lo < hi ? g_ro[k].lo : hi; ng++; } else overflow = 1; }
+        if (g_ro[k].hi > cur) cur = g_ro[k].hi;
+    }
+    if (cur < hi) { if (ng < MALI_RO_GAPS) { glo[ng] = cur; ghi[ng] = hi; ng++; } else overflow = 1; }
+    if (overflow) { ng = 1; glo[0] = lo; ghi[0] = hi; }   // (more gaps than are listed: the whole range again)
+    // [lo, hi) joins every interval it overlaps or touches: j is the first of them, e one past the last (sorted and disjoint, so the first one has the lowest end and the last the highest)
+    int j = i; while (j > 0 && g_ro[j - 1].hi >= lo) j--;
+    int e = j; while (e < g_nro && g_ro[e].lo <= hi) e++;
+    uint64_t nlo = lo, nhi = hi;
+    if (e > j) { if (g_ro[j].lo < nlo) nlo = g_ro[j].lo; if (g_ro[e - 1].hi > nhi) nhi = g_ro[e - 1].hi; }
+    if (g_nro - (e - j) + 1 > MALI_RO_MAX) { g_nro = 0; j = 0; e = 0; }   // (full: forgotten, so copied again, never skipped wrongly)
+    memmove(&g_ro[j + 1], &g_ro[e], (size_t)(g_nro - e) * sizeof *g_ro);
+    g_ro[j].lo = nlo; g_ro[j].hi = nhi; g_nro = g_nro - (e - j) + 1;
+    pthread_mutex_unlock(&g_ro_mu);
+    uint64_t copy = 0; for (int g = 0; g < ng; g++) copy += ghi[g] - glo[g];
+    atomic_fetch_add_explicit(&g_ms_ro_calls, 1, memory_order_relaxed); atomic_fetch_add_explicit(&g_ms_ro_bytes, size, memory_order_relaxed);
+    atomic_fetch_add_explicit(&g_ms_ro_skipped, size - copy, memory_order_relaxed);
+    for (int g = 0; g < ng; g++) mali_sync_dir(glo[g], ghi[g] - glo[g], 1);
 }
 // Place [mem, mem+size) (page aligned out): its segments into *l (which may list some already: they take no second reference). Caller holds g_pl. *lg: the placed total
 // crossed a 256 MiB step since the last line (*tot). *mine: the bytes this call placed

@@ -65,8 +65,22 @@ void vka_draw_force(int on) { g_force_draws = on; }
 static void mali_up(uint64_t addr, uint64_t n, int ro) {
     if (!V.mali_staging || !addr || !n) return;
     if (n > MALI_UP_MAX) n = MALI_UP_MAX;
-    if (vka_tex_gw_since(addr, n, 0)) return;
-    if (ro) vka_mali_sync_ro(addr, n); else vka_mali_sync_to_gpu(addr, n);
+    struct timespec t0, t1; clock_gettime(CLOCK_MONOTONIC, &t0);
+    int gw = vka_tex_gw_since(addr, n, 0);
+    if (!gw) { if (ro) vka_mali_sync_ro(addr, n); else vka_mali_sync_to_gpu(addr, n); }
+    clock_gettime(CLOCK_MONOTONIC, &t1);
+    // What this costs, every 5 s: calls (ro / always), the time in them, how many were left alone as a GPU wrote the range, and the bytes the copies moved
+    static _Atomic uint64_t calls[2], ns, skipped, last; uint64_t now = (uint64_t)t1.tv_sec * 1000000000ull + (uint64_t)t1.tv_nsec;
+    atomic_fetch_add_explicit(&calls[ro ? 1 : 0], 1, memory_order_relaxed); atomic_fetch_add_explicit(&ns, now - ((uint64_t)t0.tv_sec * 1000000000ull + (uint64_t)t0.tv_nsec), memory_order_relaxed);
+    if (gw) atomic_fetch_add_explicit(&skipped, 1, memory_order_relaxed);
+    uint64_t l = atomic_load_explicit(&last, memory_order_relaxed);
+    if (!l) atomic_store_explicit(&last, now, memory_order_relaxed);
+    else if (now - l >= 5000000000ull && atomic_compare_exchange_strong(&last, &l, now)) {
+        uint64_t st[5]; vka_mali_sync_stats(st);
+        uint64_t c0 = atomic_exchange(&calls[0], 0), c1 = atomic_exchange(&calls[1], 0), tn = atomic_exchange(&ns, 0), sk = atomic_exchange(&skipped, 0);
+        VLOG("Mali sync (5 s): %llu always + %llu once-a-submission calls, %.1f ms in them (%.1f us a call), %llu left alone (GPU-written); copied %.1f MiB in %llu chunks; ro asked %.1f MiB, %.1f MiB of it already copied this submission",
+             (unsigned long long)c0, (unsigned long long)c1, tn / 1e6, (c0 + c1) ? tn / 1e3 / (double)(c0 + c1) : 0.0, (unsigned long long)sk, st[0] / 1048576.0, (unsigned long long)st[1], st[3] / 1048576.0, st[4] / 1048576.0);
+    }
 }
 static int draws_on(void) {
     int env = VKA_ENV("DM_VK_DRAW", -1); if (env > 0) env = 1;
