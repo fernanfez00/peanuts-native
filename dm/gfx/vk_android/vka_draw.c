@@ -1881,20 +1881,7 @@ static int stage_writes(const vka_dstate *d, int st, const vka_shader *sh, const
                     VRED("shader %016llx binding %u: buffer texture ID %d bound as a storage image: its stores go into its image of rows, not into the texture's memory (a read of that memory, or through a texel buffer, does not see them)", (unsigned long long)sh->key, r[i].binding, tid); }
                 if (tid && !storage && tbuf_gw && vka_tex_id_is_buffer(tid) && tbuf_img_gpu(tid, r[i].dim) && vktb_memo_bind_gpu(&g_tig, tid, r[i].dim) && (v = vka_tbuf_image_view(tid, r[i].dim, &fmt))) tid = 0;   // PEANUTS: sampler chosen by the view format
                 // PEANUTS end
-                // PEANUTS begin: Mali tile turbo (see "Mali8 boosts" above)
-// A draw whose non-fragment stages read an image (or whose resources the walk could not list): what the narrowed pass-end barrier did not order for the vertex stages
-static int m8_vtx_reads(vka_shader *const sh[VKA_NSTAGE], const vka_dstate *d) {
-    (void)d;
-    for (int st = 0; st < VKA_NSTAGE; st++) {
-        if (st == 1 || st == 5 || !sh[st]) continue;   // (fragment and compute stages were left in the narrowed barrier)
-        if (g_wk.n[st] < 0 || (g_wk.pool[st] & VKA_POOL_READS)) return 1;
-        const vka_res *r = g_wk.r[st];
-        for (int i = 0; i < g_wk.n[st]; i++) if ((r[i].what == VKA_R_TEX || r[i].what == VKA_R_IMG || r[i].what == VKA_R_TBUF) && r[i].tid) return 1;
-    }
-    return 0;
-}
-// PEANUTS end
-// PEANUTS begin: cross-format compute storage image alias copy (#982): the dispatch's copy when one was made for this binding, ahead of the
+                // PEANUTS begin: cross-format compute storage image alias copy (#982): the dispatch's copy when one was made for this binding, ahead of the
                 // declared-format view (#1094), which would read the aliased original
                 else if (tid && storage && st == 5 && g_csa_n && csa_find(r[i].binding, r[i].elem, &v, &fmt)) tid = 0;
                 // PEANUTS end
@@ -1956,6 +1943,19 @@ static void walk_all(const vka_dstate *d, vka_shader *const sh[VKA_NSTAGE]) {
     }
     if (g_prof) g_ps[0] += cntvct() - t0_;
 }
+// PEANUTS begin: Mali tile turbo (see "Mali8 boosts" above)
+// A draw whose non-fragment stages read an image (or whose resources the walk could not list): what the narrowed pass-end barrier did not order for the vertex stages
+static int m8_vtx_reads(vka_shader *const sh[VKA_NSTAGE], const vka_dstate *d) {
+    (void)d;
+    for (int st = 0; st < VKA_NSTAGE; st++) {
+        if (st == 1 || st == 5 || !sh[st]) continue;   // (fragment and compute stages were left in the narrowed barrier)
+        if (g_wk.n[st] < 0 || (g_wk.pool[st] & VKA_POOL_READS)) return 1;
+        const vka_res *r = g_wk.r[st];
+        for (int i = 0; i < g_wk.n[st]; i++) if ((r[i].what == VKA_R_TEX || r[i].what == VKA_R_IMG || r[i].what == VKA_R_TBUF) && r[i].tid) return 1;
+    }
+    return 0;
+}
+// PEANUTS end
 // PEANUTS begin: cross-format compute storage image alias copy
 static void cs_img_alias_prep(const vka_shader *cs) {
     g_csa_n = 0;
