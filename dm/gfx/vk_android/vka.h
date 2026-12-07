@@ -267,6 +267,7 @@ uint64_t vka_mem_placed_bytes(uint64_t *peak);     // bytes of placed Vulkan mem
 void vka_mali_sync_to_gpu(uint64_t addr, uint64_t size);    // guest RAM -> shadow buffer, always
 void vka_mali_sync_ro(uint64_t addr, uint64_t size);        // the same, once per submission for a range (read-mostly data: vertex, index, storage buffers)
 void vka_mali_sync_from_gpu(uint64_t addr, uint64_t size);  // shadow buffer -> guest RAM (after the GPU wrote it)
+void vka_mali_sync_stats2(uint64_t out[3]);                    // ns in the copies themselves (memcpy and cache ops), ns in all sync calls (lookup, locks and copies), sync calls
 void vka_mali_sync_stats(uint64_t out[5]);                     // bytes and chunks copied, vka_mali_sync_ro calls, their bytes, and the bytes of them already copied in the submission
 void vka_mali_sync_reset(void);                             // a new submission: ranges synced by vka_mali_sync_ro are copied again
 void vka_mali_sync_invalidate_range(uint64_t addr, uint64_t size);   // a shadow segment goes: forget the ranges synced so far

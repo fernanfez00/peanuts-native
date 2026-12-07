@@ -1234,6 +1234,12 @@ void vka_mali_sync_stats(uint64_t out[5]) {
     out[2] = atomic_load_explicit(&g_ms_ro_calls, memory_order_relaxed); out[3] = atomic_load_explicit(&g_ms_ro_bytes, memory_order_relaxed);
     out[4] = atomic_load_explicit(&g_ms_ro_skipped, memory_order_relaxed);
 }
+// where the sync time goes: the copies (memcpy and cache ops), against all of mali_sync_dir (its lock, segment lookup and holes walk are the difference)
+static _Atomic uint64_t g_ms_ns_copy, g_ms_ns_all, g_ms_dir_calls;
+void vka_mali_sync_stats2(uint64_t out[3]) {
+    out[0] = atomic_load_explicit(&g_ms_ns_copy, memory_order_relaxed); out[1] = atomic_load_explicit(&g_ms_ns_all, memory_order_relaxed);
+    out[2] = atomic_load_explicit(&g_ms_dir_calls, memory_order_relaxed);
+}
 void vka_mali_sync_reset(void) { atomic_fetch_add_explicit(&g_mali_sync_epoch, 1, memory_order_relaxed); }
 void vka_mali_sync_invalidate_range(uint64_t addr, uint64_t size) {
     (void)addr; (void)size;
@@ -1244,6 +1250,7 @@ static void mali_copy_chunk(const seg_t *sg, uint64_t cur, uint64_t chunk, int t
     atomic_fetch_add_explicit(&g_ms_bytes, chunk, memory_order_relaxed); atomic_fetch_add_explicit(&g_ms_chunks, 1, memory_order_relaxed);
     VkDeviceSize off = (VkDeviceSize)(cur - sg->lo);
     uint8_t *shadow = (uint8_t *)sg->mali_mapped + off;
+    uint64_t t_c0 = mono_ns();
     if (to_gpu) {
         if (sg->mali_cached) mali_inval_boundary_atoms(sg->mem, off, chunk, sg->mem_size);
         memcpy(shadow, (const void *)(uintptr_t)cur, (size_t)chunk);
@@ -1252,8 +1259,15 @@ static void mali_copy_chunk(const seg_t *sg, uint64_t cur, uint64_t chunk, int t
         if (sg->mali_cached) mali_inval_range(sg->mem, off, chunk, sg->mem_size);
         memcpy((void *)(uintptr_t)cur, shadow, (size_t)chunk);
     }
+    atomic_fetch_add_explicit(&g_ms_ns_copy, mono_ns() - t_c0, memory_order_relaxed);
 }
-static void mali_sync_dir(uint64_t addr, uint64_t size, int to_gpu) {
+static void mali_sync_dir_impl(uint64_t addr, uint64_t size, int to_gpu);
+static void mali_sync_dir(uint64_t addr, uint64_t size, int to_gpu) {   // timed
+    if (!V.mali_staging || !size) return;
+    uint64_t t0 = mono_ns(); mali_sync_dir_impl(addr, size, to_gpu);
+    atomic_fetch_add_explicit(&g_ms_ns_all, mono_ns() - t0, memory_order_relaxed); atomic_fetch_add_explicit(&g_ms_dir_calls, 1, memory_order_relaxed);
+}
+static void mali_sync_dir_impl(uint64_t addr, uint64_t size, int to_gpu) {
     if (!V.mali_staging || !size) return;
     if (size > MALI_SYNC_MAX) size = MALI_SYNC_MAX;
     uint64_t cur = addr, rem = size;
