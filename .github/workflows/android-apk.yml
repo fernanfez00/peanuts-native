@@ -51,7 +51,20 @@ jobs:
           args=(-PnxApp=peanuts "-PnxAppId=$APP_ID" "-PnxLabel=Peanuts test" -PnxPackEngine=fake)
           [ -n "$GAMES" ] && args+=("-PnxGames=$GAMES")
           chmod +x gradlew
-          ./gradlew apk "${args[@]}" --stacktrace
+          # Maven Central answers runner IPs with 429 Too Many Requests now and then, and Gradle does not try the next repository after such an error (only after a 404):
+          # a mirror of it goes first (settings.gradle's repositories come after this init script's), and the build is tried up to three times
+          mkdir -p "$HOME/.gradle/init.d"
+          printf '%s\n' \
+            "beforeSettings { s ->" \
+            "    def m = 'https://maven-central.storage-download.googleapis.com/maven2/'" \
+            "    s.pluginManagement.repositories { maven { url m } }" \
+            "    s.dependencyResolutionManagement.repositories { maven { url m } }" \
+            "}" > "$HOME/.gradle/init.d/mirror.gradle"
+          for try in 1 2 3; do
+            ./gradlew apk "${args[@]}" -Dorg.gradle.internal.repository.max.retries=8 -Dorg.gradle.internal.repository.initial.backoff=2000 --stacktrace && break
+            [ "$try" = 3 ] && exit 1
+            echo "::warning::gradle failed (try $try of 3), waiting 45 s"; sleep 45
+          done
           ls -la out
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
