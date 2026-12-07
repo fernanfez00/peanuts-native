@@ -91,7 +91,7 @@ void vka_exec_counts(uint64_t *ops, uint64_t *subs, uint64_t *rec_ns);   // vka_
 typedef struct {
     VkInstance inst; VkPhysicalDevice pd; VkDevice dev; VkQueue q; uint32_t qf;
     VkPhysicalDeviceProperties props; VkPhysicalDeviceMemoryProperties memp;
-    int placed, placed_range, unmap_reserve, fd_alias, bda, uab, display_timing, has_android_surface, mali_staging;
+    int placed, placed_range, unmap_reserve, fd_alias, bda, uab, display_timing, has_android_surface, mali_staging, bc_astc;
     int mem_budget;                                 // VK_EXT_memory_budget: the texture cache's limit reads the image heap's budget and usage (vka_tex.c, vka_texlimit.h)
     void *perf_hint;                                // vkQueueSetPerfHintQCOM (VK_QCOM_queue_perf_hint), NULL without it: vka_gpu_floor
     // The draw path's device facts: push descriptors (and how many a set may hold), vertex input dynamic state, robustness2's null descriptors, 8-bit indices,
@@ -276,7 +276,8 @@ typedef struct {
     VkFormat view;         // the format views and clears use
     uint8_t kind;          // 0 float / unorm / snorm, 1 uint, 2 sint, 3 depth, 4 stencil, 5 depth-stencil
     uint8_t srgb;          // stored as UNORM, cleared with an sRGB-encoded colour
-    uint8_t bpb, bw, bh;
+    uint8_t bpb, bw, bh;   // (of the image: a converted BC texture, tc != 0, has ASTC 4x4 blocks here, 16 bytes; the guest's are nvn_fmt_bpb of its format)
+    uint8_t tc;            // a BC1 / BC3 texture the GPU takes as ASTC 4x4 (V.bc_astc, vka_astc.h): the upload rewrites the guest's blocks. Its kind: vka_astc_kind
 } vka_fmt;
 int vka_fmt_of(int nvn_format, vka_fmt *f);         // 0 = no Vulkan format (logged once per format)
 // An image's memory (vka_imgmem.c): space in a shared block (blk, at off, units of 256 bytes) or a dedicated allocation (blk NULL, off 0); size = its memory requirements' size

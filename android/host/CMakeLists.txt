@@ -97,7 +97,7 @@ add_subdirectory(${ROOT}/dm/peanuts/rt ${CMAKE_CURRENT_BINARY_DIR}/peanuts_rt)  
 file(GLOB GFX_C CONFIGURE_DEPENDS ${GFX}/*.c ${GFX}/nvn/*.c ${GFX}/tex/*.c ${GFX}/vk_android/*.c)   # vk_android: the NVN → Vulkan replay
 # Software BCn decoder for Mali staging (dm/gfx/vk_android/vka_bc_dec.cpp, dm/peanuts/third_party/bc_decoder)
 set(BC_DECODER_DIR ${ROOT}/dm/peanuts/third_party/bc_decoder)
-list(APPEND GFX_C ${BC_DECODER_DIR}/bc_decoder.cpp ${GFX}/vk_android/vka_bc_dec.cpp)
+list(APPEND GFX_C ${BC_DECODER_DIR}/bc_decoder.cpp ${GFX}/vk_android/vka_bc_dec.cpp ${GFX}/vk_android/vka_astc.cpp)   # vka_astc.cpp: BC1 / BC3 as ASTC 4x4 (V.bc_astc)
 # Lossless Scaling frame generation (dm/gfx/vk_android/lsfg, ported from Eden): GPL-3.0-or-later, so a libnxhost.so built with it (the default) is GPL-3.0-or-later as a whole
 # (android/README.md, android/NOTICE.md). -DNX_LSFG=OFF (Gradle -PnxLsfg=false) leaves it out: the rest of nxnative is MIT, and vka_framegen.c then reports "not in this build"
 option(NX_LSFG "Lossless Scaling frame generation (GPL-3.0-or-later)" ON)

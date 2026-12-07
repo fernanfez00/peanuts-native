@@ -281,6 +281,9 @@ static int init_once(void) {
     int mali_robust = 0;
     if (pdr0.driverID == VK_DRIVER_ID_ARM_PROPRIETARY) { const char *re = getenv("DM_VK_MALI_ROBUST_ACCESS"); mali_robust = (re && *re) ? (atoi(re) > 0 || !strcmp(re, "true")) : 1; }
     f2.features.robustBufferAccess = mali_robust && f2.features.robustBufferAccess ? VK_TRUE : VK_FALSE; f13.robustImageAccess = VK_FALSE;
+    // A GPU with ASTC but no BC (Mali): BC1 and BC3 textures are rewritten as ASTC 4x4 at upload (vka_astc.h). DM_VK_BC_ASTC=0 leaves them without a Vulkan format
+    { const char *ba = getenv("DM_VK_BC_ASTC"); int on = (ba && *ba) ? (atoi(ba) > 0 || !strcmp(ba, "true")) : 1;
+      V.bc_astc = on && !f2.features.textureCompressionBC && f2.features.textureCompressionASTC_LDR; }
     f12.bufferDeviceAddressCaptureReplay = VK_FALSE; f12.bufferDeviceAddressMultiDevice = VK_FALSE;
     frob.robustBufferAccess2 = VK_FALSE; frob.robustImageAccess2 = VK_FALSE;   // only nullDescriptor: unbound slots read a null descriptor
     ffault.deviceFaultVendorBinary = VK_FALSE; g_fault_on = x_fault && ffault.deviceFault;   // (the vendor's binary dump: not read)
