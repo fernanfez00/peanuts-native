@@ -24,6 +24,7 @@ static void fbl_pass_begin(void);   // PEANUTS: feedback loops (below, beside DY
 #include "vka_bindprog.h"   // PEANUTS: the stages a BindProgram record replaces (vka_state_op)
 #include "vka_csalias.h"   // PEANUTS: cross-format compute storage image aliasing
 #include "vka_dloop.h"   // PEANUTS: depth feedback loop keep-pass decision
+#include "vka_hidden.h"   // skip hidden objects (DM_VK_SKIP_HIDDEN): a world draw's key and the answers
 #include <math.h>
 #include <stdio.h>
 #include <stddef.h>
@@ -113,7 +114,6 @@ static void mali_batch_flush(void) {
 }
 static void mali_batch_begin(void) { if (!t_mp.on++) t_mp.n = 0; }   // (nested: the outermost flushes)
 static void mali_batch_end(void) { if (--t_mp.on == 0) mali_batch_flush(); }
-// PEANUTS end
 static void mali_up(uint64_t addr, uint64_t n, int ro) {
     if (!V.mali_staging || !addr || !n) return;
     if (n > MALI_UP_MAX) n = MALI_UP_MAX;
@@ -3073,6 +3073,19 @@ static void rd_run(const vka_dstate *d) {
     g_rd_prev = rd;
 }
 // PEANUTS end
+// Skip hidden objects (vka_hidden.c): the draws that may be left out, or asked whether they cover a pixel, are opaque world geometry: an indexed triangle draw, depth tested, into a depth target at
+// least 256 wide, no stencil, no blending, writing colour or depth, from a vertex and a pixel shader only, and writing nothing but its targets. Not with instanced runs, nor while the game counts
+// samples passed itself (its query may be open). Everything else (the game's own visibility tests, effects, the HUD) is always drawn. key: what the draw is recognised by
+static int hid_candidate(const vka_dstate *d, const p_set_rt *rt, int has_rt, const p_draw *dw, const p_draw_idx *di, int mesh, const void *memu, vka_shader *const sh[VKA_NSTAGE], int tfc, int writes, uint64_t *key) {
+    if (!di || dw || mesh || memu || tfc || writes || g_inst_on || g_fs_sub || g_pp_side || !has_rt || !rt->depth || di->ind || di->mdi_cnt || di->count < 3) return 0;
+    if ((di->prim != NVN_DRAW_PRIMITIVE_TRIANGLES && di->prim != NVN_DRAW_PRIMITIVE_TRIANGLE_STRIP) || (unsigned)di->itype > NVN_INDEX_TYPE_UNSIGNED_INT) return 0;
+    if (!sh[0] || !sh[1] || sh[2] || sh[3] || sh[4] || sh[5] || sh[6] || sh[7] || d->rast_discard || d->tf_on) return 0;
+    if (!d->ds.dt || d->ds.st || d->color.blend_en || rt->depth->d.width < 256) return 0;
+    if (!d->ds.dw && !(rt->n > 0 && rt->color[0] && (d->chmask.mask & 0xF))) return 0;
+    if (d->nattr < 1 || d->attr[0].stream >= 16 || vka_oq_counting()) return 0;
+    *key = vkhid_key(sh[0]->key, sh[1]->key, (uint32_t)di->count, (uint32_t)di->itype, d->ds.dw, di->ibuf, di->base_vertex, (uint32_t)di->prim, d->vbuf[d->attr[0].stream].address, (uint32_t)rt->depth->d.width);
+    return 1;
+}
 static void draw_body(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_scissor *sc, int has_sc, const p_draw *dw, const p_draw_idx *di) {
     if (!g_cb || !draws_on() || !statics()) { g_skipped++; return; }
     if (!(dw ? dw->ind : di->ind) && (dw ? dw->count : di->count) <= 0) return;   // PEANUTS: bounded draw ranges
@@ -3297,6 +3310,9 @@ static void draw_body(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_sci
         else R.dread = 1;
     }
     if (!R.swrite && draw_writes(sh, d)) R.swrite = 1;   // (a game barrier in this pass from now on ends it: vka_rp_game_barrier)
+    // Skip hidden objects (DM_VK_SKIP_HIDDEN): a world draw that covered no pixel lately is left out (before its pipeline, descriptors and draw); one that is asked gets a query below
+    int hid_act = VKHID_DRAW; uint64_t hid_key = 0;
+    if (vka_hid_level() && hid_candidate(d, rt, has_rt, dw, di, mesh, memu_e, sh, tfc, draw_writes(sh, d), &hid_key)) { hid_act = vka_hid_decide(hid_key); if (hid_act == VKHID_SKIP) return; }
     d->b.samples = R.samples;
     k.ncolor = (uint8_t)R.ncolor; k.samples = (uint8_t)R.samples; k.dfmt = R.df; k.sfmt = R.sf;   // PEANUTS: buffer-texture classes resolved before make_images (k and tex_masks moved above)
     if (g_fs_sub) { int rg = vka_shader_tex_range(g_fs_sub);   // a texture retype starts from the library's module, not the moved inputs: not drawn (the colour draw then tests LEQUAL)
@@ -3691,7 +3707,12 @@ static void draw_body(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_sci
             RUN.args[0] = (uint32_t)di->count; RUN.args[1] = 1; RUN.args[2] = 0; RUN.args[3] = (uint32_t)di->base_vertex; RUN.args[4] = 0;
             vk.vkCmdDrawIndexedIndirect(g_cb, i_aa.buf, i_aa.off, 1, 20); RUN.mark = vka_enc_total(); RUN.open = 1; g_inst_runs++;   // PEANUTS: bounded draw ranges
             inst_fast_arm(d, rt, has_rt, sc, has_sc, di, 1);
-        } else { if (tfc) vka_tf_begin(g_cb); vk.vkCmdDrawIndexed(g_cb, (uint32_t)di->count, inst, 0, di->base_vertex, binst); if (tfc) vka_tf_end(g_cb); }   // PEANUTS: tfc: the transform feedback capture around it (vka_tf.c)
+        } else {
+            int hq = hid_act == VKHID_QUERY ? vka_hid_query(hid_key) : -1;   // skip hidden objects: this draw's query (the ring being full: drawn without, its key's visibility unknown)
+            if (hq >= 0) vk.vkCmdBeginQuery(g_cb, vka_hid_pool(), (uint32_t)hq, 0);
+            if (tfc) vka_tf_begin(g_cb); vk.vkCmdDrawIndexed(g_cb, (uint32_t)di->count, inst, 0, di->base_vertex, binst); if (tfc) vka_tf_end(g_cb);
+            if (hq >= 0) vk.vkCmdEndQuery(g_cb, vka_hid_pool(), (uint32_t)hq);
+        }   // PEANUTS: tfc: the transform feedback capture around it (vka_tf.c)
     }
     g_draws++;
     if (icand && !istart && !RUN.open) { if (inst_snap(&g_ia, p, i_ib, i_io, i_it, di, d)) g_ia.mark = vka_enc_total(); } else g_ia.valid = 0;   // a run may start from this draw

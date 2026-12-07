@@ -602,6 +602,17 @@ final class Prefs {
      *  made in the middle of a pass is made at its end instead of splitting it). Only an ARM (Mali) driver reads it. Off by default (not phone-checked on every game: soft particles may show slight edge errors in fast motion) */
     static boolean mali8(Context c, String titleId) { return of(c).getBoolean(gameKey("vk_mali8", titleId), false); }   // PEANUTS
     static void mali8(Context c, String titleId, boolean on) { of(c).edit().putBoolean(gameKey("vk_mali8", titleId), on).commit(); }   // PEANUTS
+    /** Game settings › Skip hidden objects (DM_VK_SKIP_HIDDEN 1; ported from dsr-native): the opaque world draws that covered no pixel in recent frames (an occlusion query each tells) are left out, and
+     *  asked again every few frames, so the GPU does not shade and tile what cannot be seen. Off by default: something that comes into view can show a few frames late */
+    static boolean skipHidden(Context c, String titleId) { return of(c).getBoolean(gameKey("vk_skip_hidden", titleId), false); }
+    static void skipHidden(Context c, String titleId, boolean on) { of(c).edit().putBoolean(gameKey("vk_skip_hidden", titleId), on).commit(); }
+    /** Game settings › Aggressive skipping (with Skip hidden objects: DM_VK_SKIP_HIDDEN 2): a draw is left out after two empty results, not four, and asked again every 3 frames: more saved, more pop-in */
+    static boolean skipHiddenAggressive(Context c, String titleId) { return of(c).getBoolean(gameKey("vk_skip_hidden2", titleId), false); }
+    static void skipHiddenAggressive(Context c, String titleId, boolean on) { of(c).edit().putBoolean(gameKey("vk_skip_hidden2", titleId), on).commit(); }
+    /** Game settings › Skip texture mips (DM_VK_TEX_SOFT 1; dsr-native's texture_mip_skip): large block-compressed textures from the game's files are kept without their finest level: a quarter of the
+     *  memory and upload, softer up close. Off by default: a game's profile that turns soft textures on (tex_soft) is not turned off by this row */
+    static boolean texMipSkip(Context c, String titleId) { return of(c).getBoolean(gameKey("vk_tex_soft", titleId), false); }
+    static void texMipSkip(Context c, String titleId, boolean on) { of(c).edit().putBoolean(gameKey("vk_tex_soft", titleId), on).commit(); }
     /** Game settings › Classic render passes (DM_VK_CLASSIC_RP): VkRenderPasses with imageless framebuffers instead of dynamic rendering. Off by default (a GPU loss on Adreno 830 with Turnip, open) */
     static boolean classicPasses(Context c, String titleId) { return of(c).getBoolean(gameKey("vk_classic_rp", titleId), false); }
     static void classicPasses(Context c, String titleId, boolean on) { of(c).edit().putBoolean(gameKey("vk_classic_rp", titleId), on).commit(); }
