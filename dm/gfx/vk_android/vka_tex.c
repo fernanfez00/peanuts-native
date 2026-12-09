@@ -7,6 +7,7 @@
 #if defined(__ANDROID__)
 #include "vka.h"
 #include "vka_astc.h"
+#include "vka_texcache.h"   // PEANUTS: the ASTC texture cache (DM_VK_TEX_CACHE)
 #include "vka_poolslot.h"
 #include "../nvn/nvn_mtl.h"
 #include "../tex/nvn_deswizzle.h"
@@ -1510,7 +1511,7 @@ static void upload_sparse_parts(vka_img *im, VkCommandBuffer cb, uint64_t gen, u
                         if (!nat) { VRED("sparse texture serial %llu: %zu bytes of guest blocks not allocated", (unsigned long long)im->serial, nslice * tz); goto out; }
                         if (nvn_deswizzle_rows(d, lv, ly, (const uint8_t *)((uintptr_t)part - (uintptr_t)so), nat - (size_t)y0 * npitch, npitch, y0, y1)) {
                             VRED_ONCE("texture serial %llu format %#x target %d: no CPU deswizzle", (unsigned long long)im->serial, d->format, d->target); free(nat); goto out; }
-                        for (uint32_t iz = 0; iz < tz; iz++) vka_astc_convert(d->format, nat + iz * nslice, s.ptr + iz * dslice, bx, y1 - y0);
+                        for (uint32_t iz = 0; iz < tz; iz++) vka_astc_convert_cached(d->format, nat + iz * nslice, s.ptr + iz * dslice, bx, y1 - y0);
                         free(nat);
                     } else
                     if (nvn_deswizzle_rows(d, lv, ly, (const uint8_t *)((uintptr_t)part - (uintptr_t)so), s.ptr - (size_t)y0 * pitch, pitch, y0, y1)) {
@@ -2747,7 +2748,7 @@ static void upload_(vka_img *im, const tex_t *t, VkCommandBuffer cb, uint64_t *n
                 if (!nat) { VRED("texture serial %llu: %zu bytes of guest blocks not allocated", (unsigned long long)t->serial, npiece); free(part); return; }
                 if (linear) { size_t st = im->d.stride ? im->d.stride : d->stride ? d->stride : npitch; for (uint32_t y = 0; y < by; y++) memcpy(nat + y * npitch, src + y * st, npitch); }
                 else if (nvn_deswizzle(d, lv + im->base, ly, src, nat, npitch)) { VRED_ONCE("texture serial %llu format %#x target %d: no CPU deswizzle", (unsigned long long)t->serial, d->format, d->target); free(nat); free(part); return; }
-                for (uint32_t zz = 0; zz < z; zz++) vka_astc_convert(d->format, nat + (size_t)zz * npitch * by, s.ptr + (size_t)zz * pitch * by, bx, by);
+                for (uint32_t zz = 0; zz < z; zz++) vka_astc_convert_cached(d->format, nat + (size_t)zz * npitch * by, s.ptr + (size_t)zz * pitch * by, bx, by);
                 free(nat);
             } else
             if (linear) { size_t st = im->d.stride ? im->d.stride : d->stride ? d->stride : pitch; for (uint32_t y = 0; y < by; y++) memcpy(s.ptr + y * pitch, src + y * st, pitch); }

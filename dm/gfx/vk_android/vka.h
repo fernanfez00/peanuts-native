@@ -267,17 +267,6 @@ uint64_t vka_mem_placed_bytes(uint64_t *peak);     // bytes of placed Vulkan mem
 void vka_mali_sync_to_gpu(uint64_t addr, uint64_t size);    // guest RAM -> shadow buffer, always
 void vka_mali_sync_ro(uint64_t addr, uint64_t size);        // the same, once per submission for a range (read-mostly data: vertex, index, storage buffers)
 void vka_mali_sync_from_gpu(uint64_t addr, uint64_t size);  // shadow buffer -> guest RAM (after the GPU wrote it)
-// Skip hidden objects (vka_hidden.c, rules in vka_hidden.h): DM_VK_SKIP_HIDDEN 0 off, 1 gentle, 2 aggressive
-int vka_hid_level(void);                                       // the setting (read once); 0 also when the device has no host query reset
-VkQueryPool vka_hid_pool(void);
-int vka_hid_decide(uint64_t key);                              // VKHID_DRAW / VKHID_QUERY / VKHID_SKIP for a world draw of this key
-int vka_hid_query(uint64_t key);                               // a query's index for the draw about to be recorded (begin it on vka_hid_pool, end it after the draw), -1: none
-void vka_hid_veto(uint64_t key);                               // a draw that was to have a query went without one
-int vka_oq_counting(void);                                     // vka_exec.c: the game counts samples passed (its occlusion query may be open: no other one begins)
-int vka_hid_take(uint64_t *q0, uint64_t *q1);                  // vka_exec.c, at a submission's commit: the queries begun since the last one
-void vka_hid_done(uint64_t q0, uint64_t q1);                   // the completion thread: their results, the queries given back
-void vka_hid_stats(char *b, size_t n, double frames);          // a line for the replay statistics, empty when off
-void vka_mali_sync_stats2(uint64_t out[3]);                    // ns in the copies themselves (memcpy and cache ops), ns in all sync calls (lookup, locks and copies), sync calls
 void vka_mali_sync_stats(uint64_t out[5]);                     // bytes and chunks copied, vka_mali_sync_ro calls, their bytes, and the bytes of them already copied in the submission
 void vka_mali_sync_reset(void);                             // a new submission: ranges synced by vka_mali_sync_ro are copied again
 void vka_mali_sync_invalidate_range(uint64_t addr, uint64_t size);   // a shadow segment goes: forget the ranges synced so far
@@ -411,6 +400,7 @@ int vka_tex_mirror_mip(const p_copy_t2t *c, vka_img *s, vka_img *d);   // PEANUT
 uint64_t vka_tex_mem(int *n, uint64_t *gpu_written);   // bytes of image memory now: n images, of which gpu_written bytes the GPU wrote (the rest copies pool storage)
 void vka_tex_alias_stats(char *b, size_t n);        // image bytes by content (cleared, filled once, tracked) and how many of them could live on their pool storage
 void vka_tex_cache_stats(char *b, size_t n);        // the texture cache's limit, images, working set, MemAvailable, PSI and reserve, and the images it made and evicted (vka_texlimit.h)
+void vka_texcache_stats(char *b, size_t n);        // PEANUTS: the ASTC texture cache on disk (DM_VK_TEX_CACHE): its size, what was read back, converted, stored (vka_texcache.c)
 vka_img *vka_tex_acquire(uint64_t serial);          // a reference that keeps the image alive (the present thread), dropped with vka_tex_drop
 void vka_tex_drop(vka_img *im);
 int vka_tex_live_refs(vka_img **out, int max);       // references to every live image (the replayer's --dump-gpu), each dropped with vka_tex_drop

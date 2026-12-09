@@ -785,7 +785,6 @@ DM_VK_SHLIB_MODS	internal	Diagnostics			text			both						set by the launcher
 DM_VK_SHPOOL_LOG	developer	Diagnostics			text			both						
 DM_VK_SHUFFLE_LDS	developer	Graphics			text		1 (shuffles through workgroup memory) with Turnip, 0 with other drivers	both						
 DM_VK_SKIP_FS	developer	Graphics			text			both						
-DM_VK_SKIP_HIDDEN	advanced	Performance	Skip hidden objects	the GPU is the limit (GPU busy 25 ms or more a frame) in scenes with many objects	choice	Off=0;Gentle=1;Aggressive=2		game	Objects can show a few frames late as they come into view; aggressive more. Not checked on every game	Game settings > Skip hidden objects			gpu;slow;stutter	
 DM_VK_SKIP_NDVE	developer	Diagnostics			text			both						
 DM_VK_SKIP_WARN	advanced	Diagnostics	Skipped-work notice	the notice "Part of the picture is not drawn" appears and you want it off (0) or only for larger gaps	number	0..100 %|0,5,10,25	5 %	both						
 DM_VK_SPARSE_DENSE_MB	developer	Graphics			text			both						
@@ -812,6 +811,7 @@ DM_VK_TBUF_GW	developer	Graphics			text			both
 DM_VK_TBUF_LOG	developer	Diagnostics			text			both						
 DM_VK_TEST_HANG	developer	Diagnostics			text			both						
 DM_VK_TEXU_ELEM	developer	Diagnostics			text			both						
+DM_VK_TEX_CACHE	developer	Memory			text			both						
 DM_VK_TEX_LINGER	developer	Graphics			text			both						
 DM_VK_TEX_MEMO	developer	Memory			text			both						
 DM_VK_TEX_PEEK	developer	Diagnostics			text			both						

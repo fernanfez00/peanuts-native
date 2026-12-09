@@ -24,7 +24,6 @@ static void fbl_pass_begin(void);   // PEANUTS: feedback loops (below, beside DY
 #include "vka_bindprog.h"   // PEANUTS: the stages a BindProgram record replaces (vka_state_op)
 #include "vka_csalias.h"   // PEANUTS: cross-format compute storage image aliasing
 #include "vka_dloop.h"   // PEANUTS: depth feedback loop keep-pass decision
-#include "vka_hidden.h"   // skip hidden objects (DM_VK_SKIP_HIDDEN): a world draw's key and the answers
 #include <math.h>
 #include <stdio.h>
 #include <stddef.h>
@@ -63,69 +62,25 @@ void vka_draw_force(int on) { g_force_draws = on; }
 // vertex, index and storage buffers once per submission (ro), uniform buffers and indirect arguments each time. Not a range the GPU wrote: its bytes are in the copy and
 // guest RAM holds older ones. MALI_UP_MAX: what one sync copies at most (vka_mem.c MALI_SYNC_MAX), so a descriptor range stops there too
 #define MALI_UP_MAX (16u << 20)
-// the uniform buffers of one draw are copied together: bind_sets collects their ranges (mali_batch_begin) and copies them when its descriptors are written (mali_batch_end),
-// overlapping or touching ranges (the same buffer bound by two stages, neighbouring slices of one pool) as one copy. A range the GPU wrote is left alone when it is collected, as before; only
-// ranges that overlap or touch are joined, so no byte is copied that was not asked for. The copies are still done before the draw is recorded, so each draw sees its own bytes
-enum { MALI_PEND_MAX = 24 };
-static _Thread_local struct { int on, n; uint64_t lo[MALI_PEND_MAX], hi[MALI_PEND_MAX]; } t_mp;
-// What the copies cost, every 5 s (file scope: the batch's flush counts too)
-static _Atomic uint64_t g_mu_calls[2], g_mu_ns, g_mu_skipped, g_mu_merged, g_mu_last;
-static uint64_t g_mu_prev[8];   // the counters of vka_mem.c at the last line (only the thread that logs touches it)
-static uint64_t mu_now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (uint64_t)t.tv_sec * 1000000000ull + (uint64_t)t.tv_nsec; }
-static void mu_count(uint64_t t0, uint64_t now, int ro, int gw, uint64_t ncalls) {
-    atomic_fetch_add_explicit(&g_mu_calls[ro ? 1 : 0], ncalls, memory_order_relaxed); atomic_fetch_add_explicit(&g_mu_ns, now - t0, memory_order_relaxed);
-    if (gw) atomic_fetch_add_explicit(&g_mu_skipped, 1, memory_order_relaxed);
-    uint64_t l = atomic_load_explicit(&g_mu_last, memory_order_relaxed);
-    if (!l) atomic_store_explicit(&g_mu_last, now, memory_order_relaxed);
-    else if (now - l >= 5000000000ull && atomic_compare_exchange_strong(&g_mu_last, &l, now)) {
-        uint64_t st[5], s2[3]; vka_mali_sync_stats(st); vka_mali_sync_stats2(s2);
-        uint64_t c0 = atomic_exchange(&g_mu_calls[0], 0), c1 = atomic_exchange(&g_mu_calls[1], 0), tn = atomic_exchange(&g_mu_ns, 0), sk = atomic_exchange(&g_mu_skipped, 0), mg = atomic_exchange(&g_mu_merged, 0);
-        // the vka_mem.c counters only grow: this window's share is the difference to the last line
-        uint64_t d0 = st[0] - g_mu_prev[0], d1 = st[1] - g_mu_prev[1], d3 = st[3] - g_mu_prev[3], d4 = st[4] - g_mu_prev[4], dcp = s2[0] - g_mu_prev[5], dal = s2[1] - g_mu_prev[6], dn = s2[2] - g_mu_prev[7];
-        for (int i = 0; i < 5; i++) g_mu_prev[i] = st[i]; for (int i = 0; i < 3; i++) g_mu_prev[5 + i] = s2[i];
-        VLOG("Mali sync (5 s): %llu always + %llu once-a-submission calls, %.1f ms in them (%.1f us a call), %llu left alone (GPU-written), %llu always ranges joined into another's copy; copied %.1f MiB in %llu chunks (this window); ro asked %.1f MiB, %.1f MiB of it already copied this submission",
-             (unsigned long long)c0, (unsigned long long)c1, tn / 1e6, (c0 + c1) ? tn / 1e3 / (double)(c0 + c1) : 0.0, (unsigned long long)sk, (unsigned long long)mg, d0 / 1048576.0, (unsigned long long)d1, d3 / 1048576.0, d4 / 1048576.0);
-        VLOG("Mali sync split (5 s): %llu copies in %.1f ms (memcpy and cache ops, %.2f us each, %.1f MiB: %.0f MB/s); %.1f ms in lookups and locks around them; %.1f ms in the rest of the calls (GPU-write check, bookkeeping)",
-             (unsigned long long)dn, dcp / 1e6, dn ? dcp / 1e3 / (double)dn : 0.0, d0 / 1048576.0, dcp ? (double)d0 / 1e6 / ((double)dcp / 1e9) : 0.0, (dal > dcp ? dal - dcp : 0) / 1e6, tn / 1e6 > dal / 1e6 ? (tn - dal) / 1e6 : 0.0);
-    }
-}
-static void mali_up_now(uint64_t addr, uint64_t n, int ro) {
-    uint64_t t0 = mu_now();
-    int gw = vka_tex_gw_since(addr, n, 0);
-    if (!gw) { if (ro) vka_mali_sync_ro(addr, n); else vka_mali_sync_to_gpu(addr, n); }
-    mu_count(t0, mu_now(), ro, gw, 1);
-}
-static void mali_batch_flush(void) {
-    int n = t_mp.n; if (!n) return;
-    uint64_t t0 = mu_now(); t_mp.n = 0;
-    for (int i = 1; i < n; i++) {   // by start (a few entries: insertion sort)
-        uint64_t lo = t_mp.lo[i], hi = t_mp.hi[i]; int j = i - 1;
-        while (j >= 0 && t_mp.lo[j] > lo) { t_mp.lo[j + 1] = t_mp.lo[j]; t_mp.hi[j + 1] = t_mp.hi[j]; j--; }
-        t_mp.lo[j + 1] = lo; t_mp.hi[j + 1] = hi;
-    }
-    uint64_t cl = t_mp.lo[0], ch = t_mp.hi[0], copies = 0;
-    for (int i = 1; i <= n; i++) {
-        if (i < n && t_mp.lo[i] <= ch && (t_mp.hi[i] > ch ? t_mp.hi[i] : ch) - cl <= MALI_UP_MAX) { if (t_mp.hi[i] > ch) ch = t_mp.hi[i]; continue; }
-        vka_mali_sync_to_gpu(cl, ch - cl); copies++;
-        if (i < n) { cl = t_mp.lo[i]; ch = t_mp.hi[i]; }
-    }
-    atomic_fetch_add_explicit(&g_mu_merged, (uint64_t)n - copies, memory_order_relaxed);
-    mu_count(t0, mu_now(), 0, 0, copies);
-}
-static void mali_batch_begin(void) { if (!t_mp.on++) t_mp.n = 0; }   // (nested: the outermost flushes)
-static void mali_batch_end(void) { if (--t_mp.on == 0) mali_batch_flush(); }
 static void mali_up(uint64_t addr, uint64_t n, int ro) {
     if (!V.mali_staging || !addr || !n) return;
     if (n > MALI_UP_MAX) n = MALI_UP_MAX;
-    if (!ro && t_mp.on) {   // a uniform buffer of the draw being bound: collected (a range the GPU wrote is left alone now, as it would be at the copy)
-        uint64_t t0 = mu_now();
-        if (vka_tex_gw_since(addr, n, 0)) { mu_count(t0, mu_now(), 0, 1, 1); return; }
-        if (t_mp.n == MALI_PEND_MAX) mali_batch_flush();
-        t_mp.lo[t_mp.n] = addr; t_mp.hi[t_mp.n] = addr + n; t_mp.n++;
-        mu_count(t0, mu_now(), 0, 0, 0);
-        return;
+    struct timespec t0, t1; clock_gettime(CLOCK_MONOTONIC, &t0);
+    int gw = vka_tex_gw_since(addr, n, 0);
+    if (!gw) { if (ro) vka_mali_sync_ro(addr, n); else vka_mali_sync_to_gpu(addr, n); }
+    clock_gettime(CLOCK_MONOTONIC, &t1);
+    // What this costs, every 5 s: calls (ro / always), the time in them, how many were left alone as a GPU wrote the range, and the bytes the copies moved
+    static _Atomic uint64_t calls[2], ns, skipped, last; uint64_t now = (uint64_t)t1.tv_sec * 1000000000ull + (uint64_t)t1.tv_nsec;
+    atomic_fetch_add_explicit(&calls[ro ? 1 : 0], 1, memory_order_relaxed); atomic_fetch_add_explicit(&ns, now - ((uint64_t)t0.tv_sec * 1000000000ull + (uint64_t)t0.tv_nsec), memory_order_relaxed);
+    if (gw) atomic_fetch_add_explicit(&skipped, 1, memory_order_relaxed);
+    uint64_t l = atomic_load_explicit(&last, memory_order_relaxed);
+    if (!l) atomic_store_explicit(&last, now, memory_order_relaxed);
+    else if (now - l >= 5000000000ull && atomic_compare_exchange_strong(&last, &l, now)) {
+        uint64_t st[5]; vka_mali_sync_stats(st);
+        uint64_t c0 = atomic_exchange(&calls[0], 0), c1 = atomic_exchange(&calls[1], 0), tn = atomic_exchange(&ns, 0), sk = atomic_exchange(&skipped, 0);
+        VLOG("Mali sync (5 s): %llu always + %llu once-a-submission calls, %.1f ms in them (%.1f us a call), %llu left alone (GPU-written); copied %.1f MiB in %llu chunks; ro asked %.1f MiB, %.1f MiB of it already copied this submission",
+             (unsigned long long)c0, (unsigned long long)c1, tn / 1e6, (c0 + c1) ? tn / 1e3 / (double)(c0 + c1) : 0.0, (unsigned long long)sk, st[0] / 1048576.0, (unsigned long long)st[1], st[3] / 1048576.0, st[4] / 1048576.0);
     }
-    mali_up_now(addr, n, ro);
 }
 static int draws_on(void) {
     int env = VKA_ENV("DM_VK_DRAW", -1); if (env > 0) env = 1;
@@ -515,13 +470,10 @@ static int g_m8_owed;                    // a pass ended with the narrowed barri
 static int g_m8_full_next;               // the next vka_rp_end records the full barrier (a vertex-stage read is about to need the order)
 static uint64_t g_m8_scoped, g_m8_full, g_m8_vflush;
 uint64_t vka_m8_late_reads, vka_m8_late_copies;
-static int m8_part(const char *key) {
-    if (V.driver_id != VK_DRIVER_ID_ARM_PROPRIETARY) return 0;
-    int v = (int)VKA_ENVF(key, -1);
-    return v < 0 ? VKA_ENV("DM_VK_MALI8", 0) > 0 : v > 0;
-}
-int vka_m8_turbo(void) { return m8_part("DM_VK_MALI_TURBO"); }
-int vka_m8_late_depth(void) { return m8_part("DM_VK_MALI_LATE_DEPTH"); }
+// (VKA_ENVF caches per call site and ignores the key after the first call: every switch read has a call site of its own)
+static int m8_part(int own, int master) { return V.driver_id == VK_DRIVER_ID_ARM_PROPRIETARY && (own < 0 ? master > 0 : own > 0); }
+int vka_m8_turbo(void) { return m8_part((int)VKA_ENVF("DM_VK_MALI_TURBO", -1), VKA_ENV("DM_VK_MALI8", 0)); }
+int vka_m8_late_depth(void) { return m8_part((int)VKA_ENVF("DM_VK_MALI_LATE_DEPTH", -1), VKA_ENV("DM_VK_MALI8", 0)); }
 int vka_rp_depth_tex(const void *tex) { return R.on && R.has_rt && tex && (const void *)R.rt.depth == tex; }
 void vka_m8_barrier_full(void) { g_m8_owed = 0; }
 void vka_m8_stats(char *b, size_t n, double frames) {
@@ -1926,7 +1878,7 @@ static int stage_writes(const vka_dstate *d, int st, const vka_shader *sh, const
                     VRED("shader %016llx binding %u: buffer texture ID %d bound as a storage image: its stores go into its image of rows, not into the texture's memory (a read of that memory, or through a texel buffer, does not see them)", (unsigned long long)sh->key, r[i].binding, tid); }
                 if (tid && !storage && tbuf_gw && vka_tex_id_is_buffer(tid) && tbuf_img_gpu(tid, r[i].dim) && vktb_memo_bind_gpu(&g_tig, tid, r[i].dim) && (v = vka_tbuf_image_view(tid, r[i].dim, &fmt))) tid = 0;   // PEANUTS: sampler chosen by the view format
                 // PEANUTS end
-                // PEANUTS begin: cross-format compute storage image alias copy (#982): the dispatch's copy when one was made for this binding, ahead of the
+// PEANUTS begin: cross-format compute storage image alias copy (#982): the dispatch's copy when one was made for this binding, ahead of the
                 // declared-format view (#1094), which would read the aliased original
                 else if (tid && storage && st == 5 && g_csa_n && csa_find(r[i].binding, r[i].elem, &v, &fmt)) tid = 0;
                 // PEANUTS end
@@ -1978,16 +1930,6 @@ static int stage_writes(const vka_dstate *d, int st, const vka_shader *sh, const
 }
 // Each stage's bindings, walked once a draw or dispatch (walk_all): the images first used are made from them (make_images), then set 0 is written from them (bind_sets)
 static struct { int n[VKA_NSTAGE], pool[VKA_NSTAGE]; char why[VKA_NSTAGE][200]; vka_res r[VKA_NSTAGE][VKA_DESC_MAX]; } g_wk;   // PEANUTS: VKA_DESC_MAX
-static void walk_all(const vka_dstate *d, vka_shader *const sh[VKA_NSTAGE]) {
-    uint64_t t0_ = g_prof ? cntvct() : 0;
-    vka_texu_elem = VKA_ENV("DM_VK_TEXU_ELEM", 1);   // see vka_bind.h (live, A/B)
-    if (vka_rs_on()) memset(g_rsx, 0, sizeof g_rsx);   // PEANUTS: (rs_fetch_fix sets it for the walk's draw or dispatch)
-    for (int st = 0; st < VKA_NSTAGE; st++) {
-        vka_shader *s = sh[st]; g_wk.n[st] = 0; g_wk.pool[st] = 0; if (!s) continue;
-        g_wk.n[st] = vka_walk(&d->b, st, s->e, s->b, s->lib->h->ssbo_align, V.sb_align, rd_cb, NULL, g_wk.r[st], VKA_DESC_MAX /* PEANUTS */, &g_wk.pool[st], g_wk.why[st], sizeof g_wk.why[st]);
-    }
-    if (g_prof) g_ps[0] += cntvct() - t0_;
-}
 // PEANUTS begin: Mali tile turbo (see "Mali8 boosts" above)
 // A draw whose non-fragment stages read an image (or whose resources the walk could not list): what the narrowed pass-end barrier did not order for the vertex stages
 static int m8_vtx_reads(vka_shader *const sh[VKA_NSTAGE], const vka_dstate *d) {
@@ -2001,6 +1943,16 @@ static int m8_vtx_reads(vka_shader *const sh[VKA_NSTAGE], const vka_dstate *d) {
     return 0;
 }
 // PEANUTS end
+static void walk_all(const vka_dstate *d, vka_shader *const sh[VKA_NSTAGE]) {
+    uint64_t t0_ = g_prof ? cntvct() : 0;
+    vka_texu_elem = VKA_ENV("DM_VK_TEXU_ELEM", 1);   // see vka_bind.h (live, A/B)
+    if (vka_rs_on()) memset(g_rsx, 0, sizeof g_rsx);   // PEANUTS: (rs_fetch_fix sets it for the walk's draw or dispatch)
+    for (int st = 0; st < VKA_NSTAGE; st++) {
+        vka_shader *s = sh[st]; g_wk.n[st] = 0; g_wk.pool[st] = 0; if (!s) continue;
+        g_wk.n[st] = vka_walk(&d->b, st, s->e, s->b, s->lib->h->ssbo_align, V.sb_align, rd_cb, NULL, g_wk.r[st], VKA_DESC_MAX /* PEANUTS */, &g_wk.pool[st], g_wk.why[st], sizeof g_wk.why[st]);
+    }
+    if (g_prof) g_ps[0] += cntvct() - t0_;
+}
 // PEANUTS begin: cross-format compute storage image alias copy
 static void cs_img_alias_prep(const vka_shader *cs) {
     g_csa_n = 0;
@@ -2189,12 +2141,7 @@ static int sets_push(const vka_layout *lay, VkPipelineBindPoint bp, int any_pool
     return 1;
 }
 static void memu_bind_arena(void);
-static int bind_sets_inner(const vka_dstate *d, vka_shader *const sh[VKA_NSTAGE], const vka_layout *lay, VkPipelineBindPoint bp, c0_at *c0);
-// the draw's uniform buffer copies are batched while its descriptors are written (mali_batch_begin), and done before it returns
 static int bind_sets(const vka_dstate *d, vka_shader *const sh[VKA_NSTAGE], const vka_layout *lay, VkPipelineBindPoint bp, c0_at *c0) {
-    mali_batch_begin(); int r = bind_sets_inner(d, sh, lay, bp, c0); mali_batch_end(); return r;
-}
-static int bind_sets_inner(const vka_dstate *d, vka_shader *const sh[VKA_NSTAGE], const vka_layout *lay, VkPipelineBindPoint bp, c0_at *c0) {
     uint64_t vka_frame(void);   // PEANUTS
     g_w.n = 0; g_bs_frame = vka_frame(); g_bs_fence = vka_fence_last();   // PEANUTS
     int any_pool = 0;
@@ -3073,19 +3020,6 @@ static void rd_run(const vka_dstate *d) {
     g_rd_prev = rd;
 }
 // PEANUTS end
-// Skip hidden objects (vka_hidden.c): the draws that may be left out, or asked whether they cover a pixel, are opaque world geometry: an indexed triangle draw, depth tested, into a depth target at
-// least 256 wide, no stencil, no blending, writing colour or depth, from a vertex and a pixel shader only, and writing nothing but its targets. Not with instanced runs, nor while the game counts
-// samples passed itself (its query may be open). Everything else (the game's own visibility tests, effects, the HUD) is always drawn. key: what the draw is recognised by
-static int hid_candidate(const vka_dstate *d, const p_set_rt *rt, int has_rt, const p_draw *dw, const p_draw_idx *di, int mesh, const void *memu, vka_shader *const sh[VKA_NSTAGE], int tfc, int writes, uint64_t *key) {
-    if (!di || dw || mesh || memu || tfc || writes || g_inst_on || g_fs_sub || g_pp_side || !has_rt || !rt->depth || di->ind || di->mdi_cnt || di->count < 3) return 0;
-    if ((di->prim != NVN_DRAW_PRIMITIVE_TRIANGLES && di->prim != NVN_DRAW_PRIMITIVE_TRIANGLE_STRIP) || (unsigned)di->itype > NVN_INDEX_TYPE_UNSIGNED_INT) return 0;
-    if (!sh[0] || !sh[1] || sh[2] || sh[3] || sh[4] || sh[5] || sh[6] || sh[7] || d->rast_discard || d->tf_on) return 0;
-    if (!d->ds.dt || d->ds.st || d->color.blend_en || rt->depth->d.width < 256) return 0;
-    if (!d->ds.dw && !(rt->n > 0 && rt->color[0] && (d->chmask.mask & 0xF))) return 0;
-    if (d->nattr < 1 || d->attr[0].stream >= 16 || vka_oq_counting()) return 0;
-    *key = vkhid_key(sh[0]->key, sh[1]->key, (uint32_t)di->count, (uint32_t)di->itype, d->ds.dw, di->ibuf, di->base_vertex, (uint32_t)di->prim, d->vbuf[d->attr[0].stream].address, (uint32_t)rt->depth->d.width);
-    return 1;
-}
 static void draw_body(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_scissor *sc, int has_sc, const p_draw *dw, const p_draw_idx *di) {
     if (!g_cb || !draws_on() || !statics()) { g_skipped++; return; }
     if (!(dw ? dw->ind : di->ind) && (dw ? dw->count : di->count) <= 0) return;   // PEANUTS: bounded draw ranges
@@ -3310,9 +3244,6 @@ static void draw_body(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_sci
         else R.dread = 1;
     }
     if (!R.swrite && draw_writes(sh, d)) R.swrite = 1;   // (a game barrier in this pass from now on ends it: vka_rp_game_barrier)
-    // Skip hidden objects (DM_VK_SKIP_HIDDEN): a world draw that covered no pixel lately is left out (before its pipeline, descriptors and draw); one that is asked gets a query below
-    int hid_act = VKHID_DRAW; uint64_t hid_key = 0;
-    if (vka_hid_level() && hid_candidate(d, rt, has_rt, dw, di, mesh, memu_e, sh, tfc, draw_writes(sh, d), &hid_key)) { hid_act = vka_hid_decide(hid_key); if (hid_act == VKHID_SKIP) return; }
     d->b.samples = R.samples;
     k.ncolor = (uint8_t)R.ncolor; k.samples = (uint8_t)R.samples; k.dfmt = R.df; k.sfmt = R.sf;   // PEANUTS: buffer-texture classes resolved before make_images (k and tex_masks moved above)
     if (g_fs_sub) { int rg = vka_shader_tex_range(g_fs_sub);   // a texture retype starts from the library's module, not the moved inputs: not drawn (the colour draw then tests LEQUAL)
@@ -3707,12 +3638,7 @@ static void draw_body(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_sci
             RUN.args[0] = (uint32_t)di->count; RUN.args[1] = 1; RUN.args[2] = 0; RUN.args[3] = (uint32_t)di->base_vertex; RUN.args[4] = 0;
             vk.vkCmdDrawIndexedIndirect(g_cb, i_aa.buf, i_aa.off, 1, 20); RUN.mark = vka_enc_total(); RUN.open = 1; g_inst_runs++;   // PEANUTS: bounded draw ranges
             inst_fast_arm(d, rt, has_rt, sc, has_sc, di, 1);
-        } else {
-            int hq = hid_act == VKHID_QUERY ? vka_hid_query(hid_key) : -1;   // skip hidden objects: this draw's query (the ring being full: drawn without, its key's visibility unknown)
-            if (hq >= 0) vk.vkCmdBeginQuery(g_cb, vka_hid_pool(), (uint32_t)hq, 0);
-            if (tfc) vka_tf_begin(g_cb); vk.vkCmdDrawIndexed(g_cb, (uint32_t)di->count, inst, 0, di->base_vertex, binst); if (tfc) vka_tf_end(g_cb);
-            if (hq >= 0) vk.vkCmdEndQuery(g_cb, vka_hid_pool(), (uint32_t)hq);
-        }   // PEANUTS: tfc: the transform feedback capture around it (vka_tf.c)
+        } else { if (tfc) vka_tf_begin(g_cb); vk.vkCmdDrawIndexed(g_cb, (uint32_t)di->count, inst, 0, di->base_vertex, binst); if (tfc) vka_tf_end(g_cb); }   // PEANUTS: tfc: the transform feedback capture around it (vka_tf.c)
     }
     g_draws++;
     if (icand && !istart && !RUN.open) { if (inst_snap(&g_ia, p, i_ib, i_io, i_it, di, d)) g_ia.mark = vka_enc_total(); } else g_ia.valid = 0;   // a run may start from this draw

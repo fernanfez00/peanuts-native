@@ -326,12 +326,6 @@ final class GameSettings {
                 .says("Less CPU a pass on Qualcomm's driver", "Dynamic rendering"));
         advanced.add(new Ui.Setting(a, "🍃", "Mali8 boosts", null).toggle(a, Prefs.mali8(a, id), (b, on) -> Prefs.mali8(a, id, on))   // PEANUTS: Mali tile turbo + deferred depth copy (DM_VK_MALI8)
                 .says("Mali GPUs: passes overlap, depth copies wait", "Plain barriers and depth copies"));
-        advanced.add(new Ui.Setting(a, "🙈", "Skip hidden objects", null).toggle(a, Prefs.skipHidden(a, id), (b, on) -> Prefs.skipHidden(a, id, on))   // dsr-native's skip_hidden: an occlusion query per world draw
-                .says("Draws that show no pixel are left out", "Every draw is made"));
-        advanced.add(new Ui.Setting(a, "🪓", "Aggressive skipping", null).toggle(a, Prefs.skipHiddenAggressive(a, id), (b, on) -> Prefs.skipHiddenAggressive(a, id, on))   // (with Skip hidden objects on)
-                .says("More saved, more pop-in", "Gentle: little pop-in"));
-        advanced.add(new Ui.Setting(a, "🖼️", "Skip texture mips", null).toggle(a, Prefs.texMipSkip(a, id), (b, on) -> Prefs.texMipSkip(a, id, on))   // dsr-native's texture_mip_skip: the soft textures of vka_tex.c
-                .says("Big textures at half size: less memory", "Full-size textures"));
         Ui.Setting pso = new Ui.Setting(a, "🧵", "Background pipelines", null).toggle(a, Prefs.psoAsync(a, id), (b, on) -> { Prefs.psoAsync(a, id, on); refresh[0].run(); })   // PEANUTS(upstream-candidate)
                 .says("A short pop-in, not a stutter", "Made when first drawn: may stutter");
         advanced.add(track(recRows, Recommend.PSO_ASYNC, pso));   // PEANUTS(upstream-candidate)
